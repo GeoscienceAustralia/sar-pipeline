@@ -29,6 +29,11 @@ linked_static_layers_s3_project_folder="baseline"
 linked_static_layers_collection_number=1
 download_scene_first=false
 
+# Explicit REMA year to use for Mutlti-temporal DEM option. 
+# If not set (i.e. left as default 0), the REMA year will be automatically extracted from the scene acquisition date. 
+# This is only relevant for the REMA timeseries DEM options. For non-timeseries DEM options, this argument is ignored.
+rema_year=0
+
 # Final product output paths have the following structure
 # RTC_S1
 #   - s3_bucket/s3_project_folder/odc_product_name/burst_id/year/month/day/datetime/*files
@@ -101,6 +106,7 @@ while [[ "$#" -gt 0 ]]; do
                 done
             fi
             ;;
+        --rema_year) rema_year="$2"; shift 2 ;;
         *) echo "Unknown parameter: $1"; exit 1 ;;
     esac
 done
@@ -159,7 +165,7 @@ echo skip-validate-stac : "$skip_validate_stac"
 echo processed-scene-tracking-file-s3-folder : "$processed_scene_tracking_file_s3_folder"
 echo skip-rtc : "$skip_rtc"
 echo download-scene-first : "$download_scene_first"
-
+echo rema_year : "$rema_year"
 
 # warn the user about linking static layers
 if [[ "$link_static_layers" = true && "$product" = "RTC_S1" ]]; then
@@ -213,6 +219,7 @@ cmd=(
     --scratch-folder "$scratch_folder" \
     --out-folder "$out_folder" \
     --run-config-save-path "$RUN_CONFIG_PATH" \
+    --rema-year "$rema_year" \
 )
 
 # Conditionally add --dem-type as a list of preferences
