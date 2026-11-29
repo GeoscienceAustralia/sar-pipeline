@@ -269,9 +269,10 @@ def run_docker_container(
 @click.option(
     "--chunking-config",
     type=str,
-    default="1,0,-1",
+    default="1,1,1",
     help="Chunking configuration for running the list of scenes in chunks in the format 'num_chunks,first_chunk_number,last_chunk_number'."
-    " The default value '1,0,-1' means no chunking is applied. For example '4,0,3' would run the scenes in 4 chunks, starting from chunk 0 to chunk 3.",
+    " The default value '1,1,1' means no chunking is applied. For example '4,1,3' would run the scenes in 4 chunks, starting from chunk 1 to chunk 3 inclusive."
+    " NOTE: chunk number is the actual number of the chunk, starting from 1. Inclusive means the last chunk specified will also be processed.",
 )
 @log_timing
 def run_jobs(
@@ -368,16 +369,25 @@ def run_jobs(
 
     scenes_df = pd.read_csv(scenes_csv)
     scenes = scenes_df["scene"].tolist()
+    logger.info(f"Total scenes to process: {len(scenes)}")
 
+    logger.info(f"Chunking configuration: {chunking_config}")
     num_chunks, first_chunk, last_chunk = map(int, chunking_config.split(","))
-    if last_chunk == -1:
-        last_chunk = num_chunks - 1
+    assert num_chunks > 0, "Number of chunks must be positive."
+    assert first_chunk > 0, "First chunk index must be positive."
+    assert (
+        last_chunk <= num_chunks
+    ), "Last chunk index must be less than or equal to the total number of chunks."
+    assert (
+        first_chunk <= last_chunk
+    ), "First chunk index must be less than or equal to the last chunk index."
     chunks = [
         list(ch)
-        for ch in np.array_split(scenes, num_chunks)[first_chunk : last_chunk + 1]
+        for ch in np.array_split(scenes, num_chunks)[first_chunk - 1 : last_chunk]
     ]
-    logger.info(f"Total scenes to process: {len(scenes)}")
-    logger.info("**NOTE**: CHUNKS USE ZERO INDEXING...")
+    assert (
+        len(chunks) > 0
+    ), "No chunks to process. Please check the chunking configuration."
     logger.info(
         "Initial number of chunks: "
         + str(num_chunks)
@@ -385,6 +395,7 @@ def run_jobs(
         + str(first_chunk)
         + " to "
         + str(last_chunk)
+        + " inclusive."
     )
     logger.info(
         f"Processing data in total chunks number: {len(chunks)} chunk{ 's' if len(chunks) > 1 else '' }"
@@ -393,7 +404,7 @@ def run_jobs(
     try:
         for i, chunk in enumerate(chunks):
             logger.info(
-                f"Processing chunk index {i} of {len(chunks)} chunk{'s' if len(chunks) > 1 else ''} with {len(chunk)} scenes."
+                f"Processing chunk {i + 1} of {len(chunks)} chunk{'s' if len(chunks) > 1 else ''} with {len(chunk)} scenes."
             )
             with ThreadPoolExecutor(max_workers=max_workers) as executor:
                 futures = [
@@ -429,7 +440,7 @@ def run_jobs(
                                 f"Job for scene {name} failed with status code {code}."
                             )
                         logger.info(f"Scene: {name}, Status: {status}")
-            logger.info(f"Finished processing chunk index {i} of {len(chunks)}.")
+            logger.info(f"Finished processing chunk {i + 1} of {len(chunks)}.")
 
         end_time = datetime.now()
         logger.info("Job ended at: " + end_time.strftime("%Y-%m-%d %H-%M-%S"))
