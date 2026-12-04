@@ -1,3 +1,4 @@
+import boto3
 import click
 import json
 import logging
@@ -5,6 +6,8 @@ from pathlib import Path
 import shapely
 import rasterio
 import re
+import rasterio
+from rasterio.session import AWSSession
 
 from sar_pipeline.preparation.downloads.scenes import (
     download_scene_from_preference_list_with_timeout,
@@ -362,7 +365,6 @@ def run_pyrosar_gamma_workflow(
     )
     dem_bounds = scene_bounds
 
-    logger.info(f"Downloading DEM type `{dem_type}` to path : {DEM_PATH}")
     if dem_type == "cop_glo30":
         get_cop30_dem_for_bounds(
             bounds=dem_bounds,
@@ -377,18 +379,26 @@ def run_pyrosar_gamma_workflow(
             download_geoid=True,
         )
     elif dem_type in ["REMA_32", "REMA_10", "REMA_2"]:
-        dem_resolution = int(dem_type.split("_")[1])
-        get_rema_dem_for_bounds(
-            bounds=dem_bounds,
-            bounds_src_crs=4326,
-            save_path=DEM_PATH,
-            resolution=dem_resolution,
-            buffer_pixels=500,
-            ellipsoid_heights=True,
-            download_geoid=True,
-            geoid_tif_path=dem_folder / f"{scene}_geoid.tif",
-            download_dir=dem_folder,
-        )
+        if aws_profile_name:
+            logger.info(f"Using AWS profile name: {aws_profile_name}")
+            aws_session = AWSSession(boto3.Session(profile_name=aws_profile_name))
+        else:
+            aws_session = AWSSession(aws_unsigned=True)
+
+        with rasterio.Env(aws_session):
+            logger.info(f"Downloading DEM type `{dem_type}` to path : {DEM_PATH}")
+            dem_resolution = int(dem_type.split("_")[1])
+            get_rema_dem_for_bounds(
+                bounds=dem_bounds,
+                bounds_src_crs=4326,
+                save_path=DEM_PATH,
+                resolution=dem_resolution,
+                buffer_pixels=500,
+                ellipsoid_heights=True,
+                download_geoid=True,
+                geoid_tif_path=dem_folder / f"{scene}_geoid.tif",
+                download_dir=dem_folder,
+            )
     else:
         raise ValueError(f"dem_type must be one of {VALID_DEMS}")
 
