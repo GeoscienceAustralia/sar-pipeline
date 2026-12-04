@@ -13,6 +13,7 @@ import numpy as np
 import pandas as pd
 from dotenv import load_dotenv
 
+from sar_pipeline.utils.aws import aws_profile_exists
 from sar_pipeline.utils.general import log_timing
 
 logging.basicConfig(level=logging.INFO)
@@ -66,8 +67,20 @@ REQUIRED_ENV_VARIABLES = [
     "AWS_SECRET_ACCESS_KEY",
     "AWS_SESSION_TOKEN",
 ]
-env_vars = {var: os.getenv(var) for var in REQUIRED_ENV_VARIABLES}
-assert all(env_vars.values()), "One or more required environment variables are missing."
+ENV_VARS = {var: os.getenv(var) for var in REQUIRED_ENV_VARIABLES}
+assert all(ENV_VARS.values()), "One or more required environment variables are missing."
+
+AWS_PROFILE_VARS_TO_DROP = [
+    "AWS_REGION",
+    "AWS_ACCESS_KEY_ID",
+    "AWS_SECRET_ACCESS_KEY",
+    "AWS_SESSION_TOKEN",
+]
+
+VOLUMES = [
+    "/usr/local/GAMMA_SOFTWARE-20230712:/usr/local/GAMMA_SOFTWARE-20230712",
+    f"{LOCAL_PROCESSING_DIR}:/app/sar-processing",
+]
 
 DOCKER_CLIENT = docker.from_env(timeout=600)
 
@@ -137,11 +150,8 @@ def run_docker_container(
         container = DOCKER_CLIENT.containers.run(
             image=image_name,
             command=command + extra_commands,
-            volumes=[
-                "/usr/local/GAMMA_SOFTWARE-20230712:/usr/local/GAMMA_SOFTWARE-20230712",
-                f"{LOCAL_PROCESSING_DIR}:/app/sar-processing",
-            ],
-            environment=env_vars,
+            volumes=VOLUMES,
+            environment=ENV_VARS,
             detach=True,
             auto_remove=False,
         )
@@ -321,6 +331,24 @@ def run_jobs(
         for i, item in enumerate(extra_commands):
             if item.lower() in ["true", "false"]:
                 extra_commands[i] = item.lower()
+
+    if "--aws-profile-name" in extra_commands:
+        profile_index = extra_commands.index("--aws-profile-name")
+        aws_profile_name = extra_commands[profile_index + 1]
+        assert aws_profile_exists(
+            aws_profile_name
+        ), f"AWS profile '{aws_profile_name}' not found in local configuration."
+        aws_profile_dir = os.path.expanduser("~/.aws")
+        VOLUMES.append(f"{aws_profile_dir}:/root/.aws:ro")
+        logger.info(
+            f"AWS profile name {aws_profile_name} detected, mounting AWS configuration directory from {aws_profile_dir}."
+        )
+        for var in AWS_PROFILE_VARS_TO_DROP:
+            if var in os.environ:
+                del os.environ[var]
+            if var in ENV_VARS:
+                del ENV_VARS[var]
+            logger.info(f"Dropped AWS profile environment variable: {var}")
 
     image_checking_client = docker.from_env()
     try:

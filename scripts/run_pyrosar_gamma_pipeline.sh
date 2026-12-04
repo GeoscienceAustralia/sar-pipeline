@@ -102,7 +102,8 @@ pixi run pyrosar-gamma-rtc-run-workflow --scene "$scene" \
     --geocode-scaling "$geocode_scaling" \
     --extra-products "$extra_products" \
     --target-crs "$target_crs" \
-    ${etad:+--etad "$etad"}
+    ${etad:+--etad "$etad"} \
+    ${aws_profile_name:+--aws-profile-name "$aws_profile_name"}
 
 
 # Create results folder and copy processed scene data to it. 
