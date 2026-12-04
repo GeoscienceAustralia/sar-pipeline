@@ -179,6 +179,12 @@ PROJECT_ROOT = CURRENT_DIR.parents[3]
     default="3031",
     help="The EPSG number for the target coordinate reference system. Only 4326 and 3031 are supported",
 )
+@click.option(
+    "--aws-profile-name",
+    required=False,
+    type=str,
+    help="Name of the AWS profile. If not provided, AWS access keys from environment variables will be used.",
+)
 @log_timing
 def run_pyrosar_gamma_workflow(
     scene,
@@ -196,6 +202,7 @@ def run_pyrosar_gamma_workflow(
     make_folders,
     dotenv_location,
     target_crs,
+    aws_profile_name,
 ) -> None:
     """
     Retrieve all required inputs for RTC_S1, including scene data, orbit files,
@@ -212,8 +219,6 @@ def run_pyrosar_gamma_workflow(
     REQUIRED_ENV_VARIABLES = [
         "EARTHDATA_LOGIN",
         "EARTHDATA_PASSWORD",
-        "AWS_ACCESS_KEY_ID",
-        "AWS_SECRET_ACCESS_KEY",
         "CDSE_LOGIN",
         "CDSE_PASSWORD",
         "AUS_COP_HUB_LOGIN",
@@ -221,6 +226,14 @@ def run_pyrosar_gamma_workflow(
         "AUS_COP_HUB_CLIENT_ID",
         "AUS_COP_HUB_CLIENT_SECRET",
     ]
+
+    if not aws_profile_name:
+        REQUIRED_ENV_VARIABLES.extend(
+            [
+                "AWS_ACCESS_KEY_ID",
+                "AWS_SECRET_ACCESS_KEY",
+            ]
+        )
 
     # Identify and load required environment variables
     identify_and_load_missing_env_vars(REQUIRED_ENV_VARIABLES, dotenv_location)
@@ -557,7 +570,8 @@ def run_pyrosar_gamma_workflow(
     "--aws-profile-name",
     required=False,
     type=str,
-    help="The AWS profile name to use for S3 operations. If not specified, the default UNSIGNED configuration will be used.",
+    help="The AWS profile name to use for S3 operations. If not specified, the default UNSIGNED configuration will be used."
+    "The profile name should be specified in the AWS config file inside ~/.aws/config with only the region set appropriately.",
 )
 @log_timing
 def make_metadata_and_upload_product(
@@ -576,7 +590,7 @@ def make_metadata_and_upload_product(
     processed_scene_tracking_file_s3_folder,
     geocode_scaling,
     extra_products,
-    aws_profile_name=None,
+    aws_profile_name,
 ):
     """
     Generate STAC metadata for pyroSAR-GAMMA products, reorganise and standardise product filenames,

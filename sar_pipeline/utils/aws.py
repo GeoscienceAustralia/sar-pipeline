@@ -285,3 +285,27 @@ class S3Util:
 
         logger.info(f"Bucket '{s3_bucket}' public status: {is_public}")
         return is_public
+
+
+def aws_profile_exists(profile_name: str) -> bool:
+    """
+    Check if the specified AWS profile exists in the local AWS configuration.
+
+    Parameters:
+    -----------
+    profile_name : str
+        The name of the AWS profile to check.
+
+    Returns:
+    --------
+    bool
+        True if the AWS profile exists, False otherwise.
+    """
+    aws_profile_dir = os.path.expanduser("~/.aws")
+    config_file = os.path.join(aws_profile_dir, "config")
+    if not os.path.isfile(config_file):
+        return False
+    with open(config_file, "r") as f:
+        return profile_name == "default" or any(
+            f"[profile {profile_name}]" in line for line in f
+        )
