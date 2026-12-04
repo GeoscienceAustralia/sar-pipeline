@@ -106,7 +106,7 @@ def find_s3_filepaths_from_suffixes(
 
 
 class S3Util:
-    def __init__(self, unsigned=False):
+    def __init__(self, unsigned=False, profile_name=None):
         """
         Utility class for S3 operations.
 
@@ -114,9 +114,14 @@ class S3Util:
         ----------
         unsigned : bool
             Don't use credentials in env variables.
+        profile_name : str, optional
+            Name of the AWS profile to use. If provided, this takes precedence over the unsigned flag.
         """
 
-        if unsigned:
+        if profile_name:
+            session = boto3.Session(profile_name=profile_name)
+            self.s3 = session.client("s3")
+        elif unsigned:
             self.s3 = boto3.client("s3", config=Config(signature_version=UNSIGNED))
         else:
             check_aws_environment_credentials(verbose=True)

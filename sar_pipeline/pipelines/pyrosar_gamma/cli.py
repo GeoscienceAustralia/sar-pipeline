@@ -553,6 +553,12 @@ def run_pyrosar_gamma_workflow(
     f"If not specified, all extra products will be generated. The default is all extra products: {','.join(DEFAULT_EXTRA_PRODUCTS)}."
     f"Available extra products are: {','.join(AVAILABLE_EXTRA_PRODUCTS)}. The code will raise an error if an invalid extra product is specified.",
 )
+@click.option(
+    "--aws-profile-name",
+    required=False,
+    type=str,
+    help="The AWS profile name to use for S3 operations. If not specified, the default UNSIGNED configuration will be used.",
+)
 @log_timing
 def make_metadata_and_upload_product(
     results_folder,
@@ -570,6 +576,7 @@ def make_metadata_and_upload_product(
     processed_scene_tracking_file_s3_folder,
     geocode_scaling,
     extra_products,
+    aws_profile_name=None,
 ):
     """
     Generate STAC metadata for pyroSAR-GAMMA products, reorganise and standardise product filenames,
@@ -579,6 +586,8 @@ def make_metadata_and_upload_product(
     creates linked assets and metadata references, validates STAC documents if requested, computes checksums,
     and handles overwrite rules for pre‑existing S3 content. It also maintains a processed‑scene tracking record and,
     unless disabled, uploads this summary to a monitoring location within the project’s S3 folder structure.
+    Use `aws_profile_name` to specify the AWS profile to use for S3 operations.
+    If not provided, the default UNSIGNED configuration will be used for S3 operations.
     """
 
     # Checking and reading the orbit source folder
@@ -615,7 +624,7 @@ def make_metadata_and_upload_product(
 
     # initialise the S3 utility
     if not skip_upload_to_s3:
-        S3UPLOADER = S3Util()
+        S3UPLOADER = S3Util(profile_name=aws_profile_name)
 
     logger.info(
         f"Making STAC metadata for {results_folder} and uploading to S3 bucket : {s3_bucket} if not already exist or --make-existing-products is set."
