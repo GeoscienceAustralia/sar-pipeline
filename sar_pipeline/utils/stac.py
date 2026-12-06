@@ -7,6 +7,7 @@ from pystac.stac_io import DefaultStacIO
 from typing import Union, Any
 from urllib.parse import urlparse
 import boto3
+import fsspec
 import tqdm
 import tempfile
 import stac_geoparquet.arrow
@@ -139,14 +140,10 @@ def read_stac_items_from_s3(
     if aws_profile is not None:
         boto3.setup_default_session(profile_name=aws_profile)
 
-    # Find all STAC item JSON files in the specified S3 bucket and prefix
-    item_filepaths_dict = find_s3_filepaths_from_suffixes(
-        bucket, prefix, suffixes=item_suffixes
-    )
-
-    # Flatten the list of filepaths from the dictionary
+    fs = fsspec.filesystem("s3", profile=aws_profile if aws_profile else None)
+    item_filepaths = fs.glob(f"s3://{bucket}/{prefix}/**/*_stac-item.json")
     item_filepaths = [
-        filepath for filepaths in item_filepaths_dict.values() for filepath in filepaths
+        "s3://" + fp for fp in item_filepaths if not fp.startswith("s3://")
     ]
 
     if num_to_read is not None:
@@ -157,7 +154,7 @@ def read_stac_items_from_s3(
     items = []
     for filepath in loop:
         try:
-            item = Item.from_file(f"s3://{bucket}/{filepath}")
+            item = Item.from_file(filepath)
             items.append(item)
         except Exception as e:
             print(f"Error reading STAC item from {filepath}: {e}")
