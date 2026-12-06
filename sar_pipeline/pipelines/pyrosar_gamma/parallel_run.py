@@ -284,6 +284,12 @@ def run_docker_container(
     " The default value '1,1,1' means no chunking is applied. For example '4,1,3' would run the scenes in 4 chunks, starting from chunk 1 to chunk 3 inclusive."
     " NOTE: chunk number is the actual number of the chunk, starting from 1. Inclusive means the last chunk specified will also be processed.",
 )
+@click.option(
+    "--exit-on-failure",
+    is_flag=True,
+    default=False,
+    help="Exit the pipeline immediately if any job fails.",
+)
 @log_timing
 def run_jobs(
     scenes_csv,
@@ -299,6 +305,7 @@ def run_jobs(
     container_timeout,
     extra_commands,
     chunking_config,
+    exit_on_failure,
 ):
 
     if general_log_file != "":
@@ -467,6 +474,17 @@ def run_jobs(
                             logger.error(
                                 f"Job for scene {name} failed with status code {code}."
                             )
+                            if exit_on_failure:
+                                running_containers = DOCKER_CLIENT.containers.list()
+                                for container in running_containers:
+                                    container.remove(force=True)
+                                    logger.info(
+                                        f"Stopped and removed container {container.name}."
+                                    )
+                                DOCKER_CLIENT.close()
+                                raise RuntimeError(
+                                    f"Job for scene {name} failed with status code {code}."
+                                )
                         logger.info(f"Scene: {name}, Status: {status}")
             logger.info(f"Finished processing chunk {i + 1} of {len(chunks)}.")
 
