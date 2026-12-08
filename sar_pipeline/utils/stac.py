@@ -109,7 +109,7 @@ class S3StacIO(DefaultStacIO):
 def read_stac_items_from_s3(
     bucket: str,
     prefix: str = "",
-    item_suffixes: list[str] = ["stac-item.json"],
+    item_suffixes: list[str] = ["_stac-item.json"],
     aws_profile: str | None = None,
     num_to_read: int | None = None,
 ):
@@ -122,7 +122,7 @@ def read_stac_items_from_s3(
     prefix: str, Optional
         The prefix within the S3 bucket to search for STAC item JSON files.
     item_suffixes: list[str], Optional
-        A list of suffixes to filter the files by (e.g., ["stac-item.json"]).
+        A list of suffixes to filter the files by (e.g., ["_stac-item.json"]).
     aws_profile: str | None, Optional
         AWS profile name to use for authentication. If None, uses default credentials.
     num_to_read: int | None, Optional
@@ -141,10 +141,13 @@ def read_stac_items_from_s3(
         boto3.setup_default_session(profile_name=aws_profile)
 
     fs = fsspec.filesystem("s3", profile=aws_profile if aws_profile else None)
-    item_filepaths = fs.glob(f"s3://{bucket}/{prefix}/**/*_stac-item.json")
-    item_filepaths = [
-        "s3://" + fp for fp in item_filepaths if not fp.startswith("s3://")
-    ]
+
+    item_filepaths = []
+    for suffix in item_suffixes:
+        filepaths = fs.glob(f"s3://{bucket}/{prefix}/**/*{suffix}")
+        item_filepaths.extend(
+            ["s3://" + fp for fp in filepaths if not fp.startswith("s3://")]
+        )
 
     if num_to_read is not None:
         item_filepaths = item_filepaths[:num_to_read]
