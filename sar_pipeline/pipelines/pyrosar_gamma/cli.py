@@ -1,8 +1,13 @@
+import boto3
 import click
+import json
 import logging
 from pathlib import Path
 import shapely
 import rasterio
+import re
+import rasterio
+from rasterio.session import AWSSession
 
 from sar_pipeline.preparation.downloads.scenes import (
     download_scene_from_preference_list_with_timeout,
@@ -39,6 +44,11 @@ from sar_pipeline.utils.post_processing import (
 from sar_pipeline.pipelines.pyrosar_gamma.metadata.stac import GammaNRBtoSTAC
 from sar_pipeline.utils.aws import find_s3_filepaths_from_suffixes, S3Util
 from sar_pipeline.utils.checksum import PackageChecksum
+
+from sar_pipeline.pipelines.pyrosar_gamma.metadata.filetypes import (
+    DEFAULT_EXTRA_PRODUCTS,
+    AVAILABLE_EXTRA_PRODUCTS,
+)
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
@@ -135,6 +145,15 @@ PROJECT_ROOT = CURRENT_DIR.parents[3]
     help="The scaling convention for the geocoded output. Default is 'both', which rescales the values using linear and decibel scaling.",
 )
 @click.option(
+    "--extra-products",
+    required=False,
+    type=str,
+    default=",".join(DEFAULT_EXTRA_PRODUCTS),
+    help=f"Extra products to generate. The passes argument should be the list of extra products separated by commas. E.g. `--extra-products 'inc_geo,dem_seg_geo'`. "
+    f"If not specified, all extra products will be generated. The default is all extra products: {','.join(DEFAULT_EXTRA_PRODUCTS)}."
+    f"Available extra products are: {','.join(AVAILABLE_EXTRA_PRODUCTS)}. The code will raise an error if an invalid extra product is specified.",
+)
+@click.option(
     "etad",
     "--etad",
     required=False,
@@ -163,6 +182,12 @@ PROJECT_ROOT = CURRENT_DIR.parents[3]
     default="3031",
     help="The EPSG number for the target coordinate reference system. Only 4326 and 3031 are supported",
 )
+@click.option(
+    "--aws-profile-name",
+    required=False,
+    type=str,
+    help="Name of the AWS profile. If not provided, AWS access keys from environment variables will be used.",
+)
 @log_timing
 def run_pyrosar_gamma_workflow(
     scene,
@@ -175,10 +200,12 @@ def run_pyrosar_gamma_workflow(
     gamma_env,
     geocode_spacing,
     geocode_scaling,
+    extra_products,
     etad,
     make_folders,
     dotenv_location,
     target_crs,
+    aws_profile_name,
 ) -> None:
     """
     Retrieve all required inputs for RTC_S1, including scene data, orbit files,
@@ -195,8 +222,6 @@ def run_pyrosar_gamma_workflow(
     REQUIRED_ENV_VARIABLES = [
         "EARTHDATA_LOGIN",
         "EARTHDATA_PASSWORD",
-        "AWS_ACCESS_KEY_ID",
-        "AWS_SECRET_ACCESS_KEY",
         "CDSE_LOGIN",
         "CDSE_PASSWORD",
         "AUS_COP_HUB_LOGIN",
@@ -205,12 +230,27 @@ def run_pyrosar_gamma_workflow(
         "AUS_COP_HUB_CLIENT_SECRET",
     ]
 
+    if not aws_profile_name:
+        REQUIRED_ENV_VARIABLES.extend(
+            [
+                "AWS_ACCESS_KEY_ID",
+                "AWS_SECRET_ACCESS_KEY",
+            ]
+        )
+
     # Identify and load required environment variables
     identify_and_load_missing_env_vars(REQUIRED_ENV_VARIABLES, dotenv_location)
 
     logger.info(f"Downloading data for scene : {scene}")
     logger.info(f"Data source for scene download : {scene_data_source}")
     logger.info(f"Data source for orbit download : {orbit_data_source}")
+
+    # Parse extra products
+    extra_products = extra_products.split(",")
+    assert all(
+        x in AVAILABLE_EXTRA_PRODUCTS for x in extra_products
+    ), f"Invalid extra products specified. Valid options are {AVAILABLE_EXTRA_PRODUCTS}"
+    logger.info(f"Extra products to generate: {extra_products}")
 
     # sub-folders for downloads
     orbit_folder = download_folder / "orbits" / scene
@@ -325,7 +365,6 @@ def run_pyrosar_gamma_workflow(
     )
     dem_bounds = scene_bounds
 
-    logger.info(f"Downloading DEM type `{dem_type}` to path : {DEM_PATH}")
     if dem_type == "cop_glo30":
         get_cop30_dem_for_bounds(
             bounds=dem_bounds,
@@ -340,18 +379,26 @@ def run_pyrosar_gamma_workflow(
             download_geoid=True,
         )
     elif dem_type in ["REMA_32", "REMA_10", "REMA_2"]:
-        dem_resolution = int(dem_type.split("_")[1])
-        get_rema_dem_for_bounds(
-            bounds=dem_bounds,
-            bounds_src_crs=4326,
-            save_path=DEM_PATH,
-            resolution=dem_resolution,
-            buffer_pixels=500,
-            ellipsoid_heights=True,
-            download_geoid=True,
-            geoid_tif_path=dem_folder / f"{scene}_geoid.tif",
-            download_dir=dem_folder,
-        )
+        if aws_profile_name:
+            logger.info(f"Using AWS profile name: {aws_profile_name}")
+            aws_session = AWSSession(boto3.Session(profile_name=aws_profile_name))
+        else:
+            aws_session = AWSSession(aws_unsigned=True)
+
+        with rasterio.Env(aws_session):
+            logger.info(f"Downloading DEM type `{dem_type}` to path : {DEM_PATH}")
+            dem_resolution = int(dem_type.split("_")[1])
+            get_rema_dem_for_bounds(
+                bounds=dem_bounds,
+                bounds_src_crs=4326,
+                save_path=DEM_PATH,
+                resolution=dem_resolution,
+                buffer_pixels=500,
+                ellipsoid_heights=True,
+                download_geoid=True,
+                geoid_tif_path=dem_folder / f"{scene}_geoid.tif",
+                download_dir=dem_folder,
+            )
     else:
         raise ValueError(f"dem_type must be one of {VALID_DEMS}")
 
@@ -365,6 +412,7 @@ def run_pyrosar_gamma_workflow(
         geocode_spacing=geocode_spacing,
         geocode_scaling=geocode_scaling,
         etad=etad,
+        extra_products=extra_products,
     )
 
     # Check file projection and compare to target projection
@@ -510,6 +558,31 @@ def run_pyrosar_gamma_workflow(
     help="The folder within the project’s S3 folder structure to upload the processed scene tracking file. "
     "final path will : {processed_scene_tracking_file_s3_folder}/{acquisition_mode}/processed_scenes ",
 )
+@click.option(
+    "--geocode-scaling",
+    required=False,
+    type=click.Choice(
+        ["linear", "db", "both"],
+    ),
+    default="both",
+    help="The scaling convention for the geocoded output. Default is 'both', which rescales the values using linear and decibel scaling.",
+)
+@click.option(
+    "--extra-products",
+    required=False,
+    type=str,
+    default=",".join(DEFAULT_EXTRA_PRODUCTS),
+    help=f"Extra products to generate. The passes argument should be the list of extra products separated by commas. E.g. `--extra-products 'inc_geo,dem_seg_geo'`. "
+    f"If not specified, all extra products will be generated. The default is all extra products: {','.join(DEFAULT_EXTRA_PRODUCTS)}."
+    f"Available extra products are: {','.join(AVAILABLE_EXTRA_PRODUCTS)}. The code will raise an error if an invalid extra product is specified.",
+)
+@click.option(
+    "--aws-profile-name",
+    required=False,
+    type=str,
+    help="The AWS profile name to use for S3 operations. If not specified, the default UNSIGNED configuration will be used."
+    "The profile name should be specified in the AWS config file inside ~/.aws/config with only the region set appropriately.",
+)
 @log_timing
 def make_metadata_and_upload_product(
     results_folder,
@@ -525,6 +598,9 @@ def make_metadata_and_upload_product(
     product_version,
     orbit_source_folder,
     processed_scene_tracking_file_s3_folder,
+    geocode_scaling,
+    extra_products,
+    aws_profile_name,
 ):
     """
     Generate STAC metadata for pyroSAR-GAMMA products, reorganise and standardise product filenames,
@@ -534,6 +610,8 @@ def make_metadata_and_upload_product(
     creates linked assets and metadata references, validates STAC documents if requested, computes checksums,
     and handles overwrite rules for pre‑existing S3 content. It also maintains a processed‑scene tracking record and,
     unless disabled, uploads this summary to a monitoring location within the project’s S3 folder structure.
+    Use `aws_profile_name` to specify the AWS profile to use for S3 operations.
+    If not provided, the default UNSIGNED configuration will be used for S3 operations.
     """
 
     # Checking and reading the orbit source folder
@@ -570,7 +648,7 @@ def make_metadata_and_upload_product(
 
     # initialise the S3 utility
     if not skip_upload_to_s3:
-        S3UPLOADER = S3Util()
+        S3UPLOADER = S3Util(profile_name=aws_profile_name)
 
     logger.info(
         f"Making STAC metadata for {results_folder} and uploading to S3 bucket : {s3_bucket} if not already exist or --make-existing-products is set."
@@ -599,6 +677,8 @@ def make_metadata_and_upload_product(
         s3_bucket=s3_bucket,
         orbit_source=orbit_source,
         s3_project_folder=s3_project_folder,
+        geocode_scaling=geocode_scaling,
+        extra_products=extra_products,
     )
 
     stac_object.make_stac_item()

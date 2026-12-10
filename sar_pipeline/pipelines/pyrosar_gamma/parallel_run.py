@@ -1,16 +1,20 @@
-import docker
-from concurrent.futures import ThreadPoolExecutor, as_completed
-from dotenv import load_dotenv
+import logging
 import os
+import shutil
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime
 from pathlib import Path
-import pandas as pd
-import logging
-import click
-import shutil
 from subprocess import run
-from sar_pipeline.utils.general import log_timing
+
 import backoff
+import click
+import docker
+import numpy as np
+import pandas as pd
+from dotenv import load_dotenv
+
+from sar_pipeline.utils.aws import aws_profile_exists
+from sar_pipeline.utils.general import log_timing
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
@@ -63,8 +67,20 @@ REQUIRED_ENV_VARIABLES = [
     "AWS_SECRET_ACCESS_KEY",
     "AWS_SESSION_TOKEN",
 ]
-env_vars = {var: os.getenv(var) for var in REQUIRED_ENV_VARIABLES}
-assert all(env_vars.values()), "One or more required environment variables are missing."
+ENV_VARS = {var: os.getenv(var) for var in REQUIRED_ENV_VARIABLES}
+assert all(ENV_VARS.values()), "One or more required environment variables are missing."
+
+AWS_PROFILE_VARS_TO_DROP = [
+    "AWS_REGION",
+    "AWS_ACCESS_KEY_ID",
+    "AWS_SECRET_ACCESS_KEY",
+    "AWS_SESSION_TOKEN",
+]
+
+VOLUMES = [
+    "/usr/local/GAMMA_SOFTWARE-20230712:/usr/local/GAMMA_SOFTWARE-20230712",
+    f"{LOCAL_PROCESSING_DIR}:/app/sar-processing",
+]
 
 DOCKER_CLIENT = docker.from_env(timeout=600)
 
@@ -111,6 +127,7 @@ def run_docker_container(
     clear_intermediate_files: bool,
     delete_local_outputs: bool,
     timeout: int,
+    extra_commands: list[str],
 ) -> tuple[str, int]:
 
     container_logs_file = f"Container_logs/{start_time}/{scene.replace('/', '_')}.log"
@@ -132,12 +149,9 @@ def run_docker_container(
 
         container = DOCKER_CLIENT.containers.run(
             image=image_name,
-            command=command,
-            volumes=[
-                "/usr/local/GAMMA_SOFTWARE-20230712:/usr/local/GAMMA_SOFTWARE-20230712",
-                f"{LOCAL_PROCESSING_DIR}:/app/sar-processing",
-            ],
-            environment=env_vars,
+            command=command + extra_commands,
+            volumes=VOLUMES,
+            environment=ENV_VARS,
             detach=True,
             auto_remove=False,
         )
@@ -252,6 +266,30 @@ def run_docker_container(
     type=str,
     help="Timeout for the Docker container in seconds.",
 )
+@click.option(
+    "--extra-commands",
+    type=str,
+    default="",
+    help="Extra commands to pass to the processing script as key-value pairs. "
+    "The commands will later be split and passed to the processing script."
+    "The format of the passes string should be strictly 'arg1:value1/arg2:value2/...',"
+    "for example: 'dem-type:REMA/product-version:1-0-0_...'"
+    "Each arg, value pair should be separated by a colon and each pair should be separated by an forward slash.",
+)
+@click.option(
+    "--chunking-config",
+    type=str,
+    default="1,1,1",
+    help="Chunking configuration for running the list of scenes in chunks in the format 'num_chunks,first_chunk_number,last_chunk_number'."
+    " The default value '1,1,1' means no chunking is applied. For example '4,1,3' would run the scenes in 4 chunks, starting from chunk 1 to chunk 3 inclusive."
+    " NOTE: chunk number is the actual number of the chunk, starting from 1. Inclusive means the last chunk specified will also be processed.",
+)
+@click.option(
+    "--exit-on-failure",
+    is_flag=True,
+    default=False,
+    help="Exit the pipeline immediately if any job fails.",
+)
 @log_timing
 def run_jobs(
     scenes_csv,
@@ -265,6 +303,9 @@ def run_jobs(
     delete_local_outputs,
     general_log_file,
     container_timeout,
+    extra_commands,
+    chunking_config,
+    exit_on_failure,
 ):
 
     if general_log_file != "":
@@ -279,6 +320,42 @@ def run_jobs(
 
     start_time = datetime.now()
     logger.info("Job started at: " + start_time.strftime("%Y-%m-%d %H-%M-%S"))
+
+    if extra_commands == "":
+        extra_commands = []
+    else:
+        for pair in extra_commands.split("/"):
+            parts = pair.split(":")
+            assert (
+                len(parts) == 2 and all(parts) and not parts[0].startswith("--")
+            ), f"Invalid pair: {pair!r}"
+
+        extra_commands = [
+            item
+            for pair in extra_commands.split("/")
+            for item in f"--{pair}".split(":")
+        ]
+        for i, item in enumerate(extra_commands):
+            if item.lower() in ["true", "false"]:
+                extra_commands[i] = item.lower()
+
+    if "--aws-profile-name" in extra_commands:
+        profile_index = extra_commands.index("--aws-profile-name")
+        aws_profile_name = extra_commands[profile_index + 1]
+        assert aws_profile_exists(
+            aws_profile_name
+        ), f"AWS profile '{aws_profile_name}' not found in local configuration."
+        aws_profile_dir = os.path.expanduser("~/.aws")
+        VOLUMES.append(f"{aws_profile_dir}:/root/.aws:ro")
+        logger.info(
+            f"AWS profile name {aws_profile_name} detected, mounting AWS configuration directory from {aws_profile_dir}."
+        )
+        for var in AWS_PROFILE_VARS_TO_DROP:
+            if var in os.environ:
+                del os.environ[var]
+            if var in ENV_VARS:
+                del ENV_VARS[var]
+            logger.info(f"Dropped AWS profile environment variable: {var}")
 
     image_checking_client = docker.from_env()
     try:
@@ -327,41 +404,89 @@ def run_jobs(
 
     scenes_df = pd.read_csv(scenes_csv)
     scenes = scenes_df["scene"].tolist()
+    logger.info(f"Total scenes to process: {len(scenes)}")
+
+    logger.info(f"Chunking configuration: {chunking_config}")
+    num_chunks, first_chunk, last_chunk = map(int, chunking_config.split(","))
+    assert num_chunks > 0, "Number of chunks must be positive."
+    assert first_chunk > 0, "First chunk index must be positive."
+    assert (
+        last_chunk <= num_chunks
+    ), "Last chunk index must be less than or equal to the total number of chunks."
+    assert (
+        first_chunk <= last_chunk
+    ), "First chunk index must be less than or equal to the last chunk index."
+    chunks = [
+        list(ch)
+        for ch in np.array_split(scenes, num_chunks)[first_chunk - 1 : last_chunk]
+    ]
+    assert (
+        len(chunks) > 0
+    ), "No chunks to process. Please check the chunking configuration."
+    logger.info(
+        "Initial number of chunks: "
+        + str(num_chunks)
+        + ", Processing from chunk "
+        + str(first_chunk)
+        + " to "
+        + str(last_chunk)
+        + " inclusive."
+    )
+    logger.info(
+        f"Processing data in total chunks number: {len(chunks)} chunk{ 's' if len(chunks) > 1 else '' }"
+    )
 
     try:
-        with ThreadPoolExecutor(max_workers=max_workers) as executor:
-            futures = [
-                executor.submit(
-                    run_docker_container,
-                    scene,
-                    s3_bucket,
-                    s3_project_folder,
-                    processed_scene_tracking_file_s3_folder,
-                    make_existing_products,
-                    image_name,
-                    start_time.strftime("%Y-%m-%d_%H-%M-%S"),
-                    clear_intermediate_files,
-                    delete_local_outputs,
-                    int(container_timeout),
-                )
-                for scene in scenes
-            ]
+        for i, chunk in enumerate(chunks):
+            logger.info(
+                f"Processing chunk {i + 1} of {len(chunks)} chunk{'s' if len(chunks) > 1 else ''} with {len(chunk)} scenes."
+            )
+            with ThreadPoolExecutor(max_workers=max_workers) as executor:
+                futures = [
+                    executor.submit(
+                        run_docker_container,
+                        scene,
+                        s3_bucket,
+                        s3_project_folder,
+                        processed_scene_tracking_file_s3_folder,
+                        make_existing_products,
+                        image_name,
+                        start_time.strftime("%Y-%m-%d_%H-%M-%S"),
+                        clear_intermediate_files,
+                        delete_local_outputs,
+                        int(container_timeout),
+                        extra_commands,
+                    )
+                    for scene in chunk
+                ]
 
-            for future in as_completed(futures):
-                result = future.result()
-                if result:
-                    name, code = result
-                    if code == 0:
-                        success.append(name)
-                        status = "SUCCESS"
-                        logger.info(f"Job for scene {name} completed successfully.")
-                    else:
-                        failed.append(name)
-                        status = "FAILED"
-                        logger.error(
-                            f"Job for scene {name} failed with status code {code}."
-                        )
-                    logger.info(f"Scene: {name}, Status: {status}")
+                for future in as_completed(futures):
+                    result = future.result()
+                    if result:
+                        name, code = result
+                        if code == 0:
+                            success.append(name)
+                            status = "SUCCESS"
+                            logger.info(f"Job for scene {name} completed successfully.")
+                        else:
+                            failed.append(name)
+                            status = "FAILED"
+                            logger.error(
+                                f"Job for scene {name} failed with status code {code}."
+                            )
+                            if exit_on_failure:
+                                running_containers = DOCKER_CLIENT.containers.list()
+                                for container in running_containers:
+                                    container.remove(force=True)
+                                    logger.info(
+                                        f"Stopped and removed container {container.name}."
+                                    )
+                                DOCKER_CLIENT.close()
+                                raise RuntimeError(
+                                    f"Job for scene {name} failed with status code {code}."
+                                )
+                        logger.info(f"Scene: {name}, Status: {status}")
+            logger.info(f"Finished processing chunk {i + 1} of {len(chunks)}.")
 
         end_time = datetime.now()
         logger.info("Job ended at: " + end_time.strftime("%Y-%m-%d %H-%M-%S"))
