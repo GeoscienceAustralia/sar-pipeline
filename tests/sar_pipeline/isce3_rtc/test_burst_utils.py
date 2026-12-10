@@ -183,7 +183,7 @@ TEST_ORBIT = (
 
 
 def test_burst_info_from_safe_matches_cdse():
-    """Burst ids and start times read from the SAFE must match the CDSE Bursts API."""
+    """Burst ids, start and end times read from the SAFE must match the CDSE Bursts API."""
     cdse_burst_info = get_burst_info_for_scene_from_cdse(TEST_SAFE.stem)
     file_burst_info, _ = get_burst_info_and_scene_poly_from_file(
         scene_path=TEST_SAFE, orbit_path=TEST_ORBIT, swath_list=[1, 2, 3]
@@ -192,6 +192,7 @@ def test_burst_info_from_safe_matches_cdse():
     for burst_id, file_entry in file_burst_info.items():
         assert file_entry["azimuth_time"] == cdse_burst_info[burst_id]["azimuth_time"]
         assert file_entry["start_time"] == cdse_burst_info[burst_id]["start_time"]
+        assert file_entry["end_time"] == cdse_burst_info[burst_id]["end_time"]
 
 
 def test_cdse_burst_api_timeout_raises_clear_error(monkeypatch):

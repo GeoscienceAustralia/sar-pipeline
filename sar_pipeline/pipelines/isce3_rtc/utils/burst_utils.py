@@ -678,11 +678,11 @@ def query_cdse_for_bursts_in_period(
     return burst_product_dict
 
 
-def _get_burst_sensing_times_from_annotation(
+def _get_burst_times_from_annotation(
     scene_path: Path, sensor_mode: str, swath_num: int, pol: str
-) -> list[datetime]:
-    """Parse the raw radar `sensingTime` for each burst directly from the
-    scene's annotation XML, in burst order.
+) -> list[tuple[datetime, datetime]]:
+    """Parse the raw radar sensing start and end time for each burst directly
+    from the scene's annotation XML, in burst order.
 
     Each burst in the annotation has both an `azimuthTime` (the zero-Doppler
     azimuth time of the first line, which is what s1reader exposes as
@@ -692,6 +692,11 @@ def _get_burst_sensing_times_from_annotation(
     returned burst object. CDSE's `BeginningDateTime`/`start_time` for a
     burst is populated from `sensingTime`, not `azimuthTime`, so it must be
     read from the annotation directly to get an equivalent value.
+
+    The end time is `sensingTime + linesPerBurst * PRI`, where PRI = 1 / prf
+    truncated to whole nanoseconds and the result truncated to microseconds.
+    This reproduces CDSE's `EndingDateTime` exactly, keeping start and end on
+    the same (sensingTime) time base.
 
     Parameters
     ----------
@@ -706,9 +711,9 @@ def _get_burst_sensing_times_from_annotation(
 
     Returns
     -------
-    list[datetime]
-        Sensing times ordered so that index i corresponds to the burst
-        with `i_burst == i`, as returned by `s1reader.load_bursts`.
+    list[tuple[datetime, datetime]]
+        (start, end) sensing times ordered so that index i corresponds to the
+        burst with `i_burst == i`, as returned by `s1reader.load_bursts`.
     """
 
     id_str = f"{sensor_mode}{swath_num}-slc-{pol.lower()}"
@@ -731,10 +736,21 @@ def _get_burst_sensing_times_from_annotation(
             with z_file.open(matches[0]) as f:
                 tree = ET.parse(f)
 
+    lines_per_burst = int(tree.find("swathTiming/linesPerBurst").text)
+    prf = float(
+        tree.find(
+            "generalAnnotation/downlinkInformationList/downlinkInformation/prf"
+        ).text
+    )
+    # matches CDSE EndingDateTime: PRI truncated to ns, duration truncated to µs
+    burst_duration = timedelta(microseconds=lines_per_burst * int(1e9 / prf) // 1000)
+
     burst_list = tree.find("swathTiming/burstList")
-    return [
+    sensing_times = [
         datetime.fromisoformat(burst.find("sensingTime").text) for burst in burst_list
     ]
+    burst_times = [(st, st + burst_duration) for st in sensing_times]
+    return burst_times
 
 
 def get_burst_info_and_scene_poly_from_file(
@@ -777,18 +793,19 @@ def get_burst_info_and_scene_poly_from_file(
             swath_num=swath_num,
             pol=pols[0],
         )
-        sensing_times = _get_burst_sensing_times_from_annotation(
+        burst_times = _get_burst_times_from_annotation(
             scene_path, sensor_mode, swath_num, pols[0]
         )
         for burst in bursts:
             bid = burst.burst_id
             burst_geom = shapely.geometry.shape(burst.border[0])
+            start_time, end_time = burst_times[burst.i_burst]
             all_scene_burst_info.setdefault(
                 str(bid),
                 {
                     "azimuth_time": burst.sensing_start,
-                    "start_time": sensing_times[burst.i_burst],
-                    "end_time": burst.sensing_stop,
+                    "start_time": start_time,
+                    "end_time": end_time,
                     "geometry": burst_geom,
                     "pols": pols,
                 },
