@@ -28,6 +28,7 @@ from sar_pipeline.pipelines.isce3_rtc.utils.burst_utils import (
     get_burst_info_and_scene_poly_from_file,
     resolve_burst_info,
     get_burst_candidates,
+    validate_burst_times_from_SAFE,
     CDSEBurstAPIError,
     SENSOR_MODE_SUBSWATHS,
 )
@@ -471,6 +472,14 @@ def get_data_for_scene_and_make_run_config(
             unzip=True,
         )
     )
+
+    if not validate_burst_times_from_SAFE(SCENE_PATH):
+        logger.warning(
+            f"Burst times for scene {scene} are not in a strictly ascending order. "
+            "This may cause s1reader to miscalculate burst ids for the scene "
+            "whih may differ from the queried ids from CDSE. "
+            "CDSE ids missing from s1readr will be skipped in the downstream processes."
+        )
 
     # # download the orbits
     logger.info(f"Downloading Orbits for scene : {scene}")
