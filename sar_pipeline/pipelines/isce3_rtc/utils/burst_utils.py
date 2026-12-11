@@ -885,3 +885,115 @@ def get_burst_candidates(
 
     burst_azimuth_times = [all_scene_burst_info[b]["azimuth_time"] for b in burst_ids]
     return burst_ids, burst_azimuth_times
+
+
+def get_pol_to_swath_index_pairs(safe_dir: Path) -> list[tuple[str, int]]:
+    """Get all polarization and subswath index pairs for a given scene.
+
+    Parameters:
+    -----------
+        safe_dir: Path
+           The path to the SAFE directory.
+    Returns:
+    --------
+        list[tuple[str, int]]: A list of tuples containing polarization and subswath index pairs.
+    """
+    scene = os.path.splitext(safe_dir.name)[0]
+    sensor_mode = scene.split("_")[1].lower()
+    subswaths = {"iw": [1, 2, 3], "ew": [1, 2, 3, 4, 5]}[sensor_mode]
+
+    manifest_file = safe_dir / "manifest.safe"
+
+    tree = ET.parse(manifest_file)
+    root = tree.getroot()
+
+    pols = [
+        elem.text
+        for elem in root.iter()
+        if elem.tag.endswith("transmitterReceiverPolarisation")
+    ]
+    pol_subswath_index_pairs = [(pol, i) for pol in pols for i in subswaths]
+    return pol_subswath_index_pairs
+
+
+def get_swath_burst_ids(
+    safe_dir: Path,
+) -> tuple[dict, list[tuple[str, int]]]:
+    """Get burst IDs and their sensing times for each subswath and polarization in a SAFE directory.
+
+    Parameters:
+    -----------
+        safe_dir: Path
+           The path to the SAFE directory.
+
+    Returns:
+    --------
+        tuple[dict, list[tuple[str, int]]]: A tuple containing:
+            - A dictionary with keys as "{pol}{subswath}" and values as dictionaries mapping burst IDs to sensing times.
+            - A list of tuples containing polarization and subswath index pairs.
+    """
+    subswath_bursts_dict = {}
+    pol_subswath_index_pairs = get_pol_to_swath_index_pairs(safe_dir)
+    for pol, subswath in pol_subswath_index_pairs:
+        xml_file = list(
+            safe_dir.glob(f"annotation/s1a-iw{subswath}-slc-{pol.lower()}-*.xml")
+        )[0]
+        root = ET.parse(xml_file).getroot()
+        subswath_bursts_dict[f"{pol}{subswath}"] = {}
+        for burst in root.findall(".//swathTiming/burstList/burst"):
+            burst_id = burst.find("burstId").text
+            sensing_time = pd.to_datetime(burst.find("sensingTime").text)
+            subswath_bursts_dict[f"{pol}{subswath}"][burst_id] = sensing_time
+
+    return subswath_bursts_dict, pol_subswath_index_pairs
+
+
+def validate_burst_times_from_SAFE(
+    safe_dir: Path,
+) -> bool:
+    """Validate that burst sensing times for each polarization and subswath in a scene are ascending.
+
+    Parameters:
+    -----------
+        safe_dir: Path
+            The path to the SAFE directory.
+
+    Returns:
+    --------
+        bool: True if all burst IDs have ascending sensing times, False otherwise.
+    """
+    subswath_burst_dicts, pol_subswath_index_pairs = get_swath_burst_ids(safe_dir)
+    grouped_by_pol = {}
+    # grouping subswaths by polarization
+    for pol, subswath in pol_subswath_index_pairs:
+        if pol not in grouped_by_pol:
+            grouped_by_pol[pol] = []
+        grouped_by_pol[pol].append(subswath)
+        grouped_by_pol[pol] = sorted(
+            grouped_by_pol[pol]
+        )  # sort subswaths for each polarization
+    for pol, group in grouped_by_pol.items():
+        subswath_ids = [
+            list(subswath_burst_dicts[f"{pol}{subswath}"].keys()) for subswath in group
+        ]
+        # only check burst IDs that are shared across all subswaths for this polarization
+        shared_ids = sorted(
+            list(set(subswath_ids[0]).intersection(*subswath_ids[1:]))
+            if subswath_ids
+            else set()
+        )
+        for id in shared_ids:
+            # this is a list of sensing times for the current burst ID across all subswaths for a polarization
+            sensing_time_per_burst = [
+                subswath_burst_dicts[f"{pol}{subswath}"][id] for subswath in group
+            ]
+            # check if the sensing times are in ascending order
+            is_ascending = all(
+                earlier <= later
+                for earlier, later in zip(
+                    sensing_time_per_burst, sensing_time_per_burst[1:]
+                )
+            )
+            if not is_ascending:
+                return False
+    return True
