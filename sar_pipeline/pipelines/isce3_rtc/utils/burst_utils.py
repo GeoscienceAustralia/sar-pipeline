@@ -935,9 +935,7 @@ def get_swath_burst_ids(
     subswath_bursts_dict = {}
     pol_subswath_index_pairs = get_pol_to_swath_index_pairs(safe_dir)
     for pol, subswath in pol_subswath_index_pairs:
-        xml_file = list(
-            safe_dir.glob(f"annotation/s1a-iw{subswath}-slc-{pol.lower()}-*.xml")
-        )[0]
+        xml_file = list(safe_dir.glob(f"annotation/*{subswath}*{pol.lower()}*.xml"))[0]
         root = ET.parse(xml_file).getroot()
         subswath_bursts_dict[f"{pol}{subswath}"] = {}
         for burst in root.findall(".//swathTiming/burstList/burst"):
