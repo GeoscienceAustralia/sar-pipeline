@@ -244,6 +244,14 @@ logger = logging.getLogger(__name__)
     is_flag=True,
     help="Save the burst geometries to a geojson",
 )
+@click.option(
+    "--download-scene-first",
+    required=False,
+    default=False,
+    is_flag=True,
+    help="Download the scene before processing. "
+    "This will skip querying burst IDs from CDSE and force reading them from the downloaded SAFE file.",
+)
 @log_timing
 def get_data_for_scene_and_make_run_config(
     scene,
@@ -270,6 +278,7 @@ def get_data_for_scene_and_make_run_config(
     orbit_data_source,
     make_folders,
     save_burst_geometries,
+    download_scene_first,
 ):
     """
     Retrieve all required inputs for RTC_S1 or RTC_S1_STATIC processing, including scene data, orbit files,
@@ -447,16 +456,24 @@ def get_data_for_scene_and_make_run_config(
 
     # The burst ids, times and geometries can be acquired from the CDSE.
     # We can therefore check if desired products already exist before needing to download the scene
-    logger.info(f"Querying CDSE for scene burst ids and metadata")
-    try:
-        cdse_burst_info = get_burst_info_for_scene_from_cdse(scene)
-        logger.info(f"{len(cdse_burst_info)} burst ids found for scene from CDSE API")
-    except CDSEBurstAPIError as e:
-        logger.warning(
-            f"{e}. Burst ids will be read from the downloaded scene instead; "
-            "the check for existing products is deferred until after download."
-        )
-        cdse_burst_info = None
+    # if download_scene_first is true, we skip querying CDSE and will read burst ids from the downloaded scene
+    # this will also skip checking the existing products against CDSE burst information and also will
+    # skip checking fot the existing linked static layers in S3
+    cdse_burst_info = None
+    if not download_scene_first:
+        logger.info(f"Querying CDSE for scene burst ids and metadata")
+        try:
+            cdse_burst_info = get_burst_info_for_scene_from_cdse(scene)
+            logger.info(
+                f"{len(cdse_burst_info)} burst ids found for scene from CDSE API"
+            )
+        except CDSEBurstAPIError as e:
+            logger.warning(
+                f"{e}. Burst ids will be read from the downloaded scene instead; "
+                "the check for existing products is deferred until after download."
+            )
+            cdse_burst_info = None
+
     if cdse_burst_info is not None:
         burst_id_list_to_process = select_bursts_to_process(cdse_burst_info)
 
