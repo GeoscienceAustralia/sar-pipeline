@@ -27,6 +27,7 @@ link_static_layers=false
 linked_static_layers_s3_bucket="dea-public-data-dev"
 linked_static_layers_s3_project_folder="baseline"
 linked_static_layers_collection_number=1
+download_scene_first=false
 
 # Final product output paths have the following structure
 # RTC_S1
@@ -57,6 +58,7 @@ while [[ "$#" -gt 0 ]]; do
         --link-static-layers) link_static_layers=true; shift ;;
         --linked-static-layers-s3-bucket) linked_static_layers_s3_bucket="$2"; shift 2 ;;
         --linked-static-layers-collection-number) linked_static_layers_collection_number="$2"; shift 2 ;;
+        --download-scene-first) download_scene_first=true; shift ;;
         --linked-static-layers-s3-project-folder) linked_static_layers_s3_project_folder="$2"; shift 2 ;;
         --processed-scene-tracking-file-s3-folder) processed_scene_tracking_file_s3_folder="$2"; shift 2 ;;
         --scene-data-source) 
@@ -156,6 +158,8 @@ echo orbit-data-source : ${orbit_data_source[*]}
 echo skip-validate-stac : "$skip_validate_stac"
 echo processed-scene-tracking-file-s3-folder : "$processed_scene_tracking_file_s3_folder"
 echo skip-rtc : "$skip_rtc"
+echo download-scene-first : "$download_scene_first"
+
 
 # warn the user about linking static layers
 if [[ "$link_static_layers" = true && "$product" = "RTC_S1" ]]; then
@@ -239,6 +243,10 @@ if [ "$link_static_layers" = true ] ; then
         --linked-static-layers-collection-number "$linked_static_layers_collection_number" \
         --linked-static-layers-s3-project-folder "$linked_static_layers_s3_project_folder" 
     )
+fi
+
+if [ "$download_scene_first" = true ] ; then
+    cmd+=( --download-scene-first )
 fi
 
 # Conditionally add --burst_id_list only if burst_id_list is non-empty
