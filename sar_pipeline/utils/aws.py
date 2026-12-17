@@ -106,7 +106,7 @@ def find_s3_filepaths_from_suffixes(
 
 
 class S3Util:
-    def __init__(self, unsigned=False):
+    def __init__(self, unsigned=False, profile_name=None):
         """
         Utility class for S3 operations.
 
@@ -114,9 +114,14 @@ class S3Util:
         ----------
         unsigned : bool
             Don't use credentials in env variables.
+        profile_name : str, optional
+            Name of the AWS profile to use. If provided, this takes precedence over the unsigned flag.
         """
 
-        if unsigned:
+        if profile_name:
+            session = boto3.Session(profile_name=profile_name)
+            self.s3 = session.client("s3")
+        elif unsigned:
             self.s3 = boto3.client("s3", config=Config(signature_version=UNSIGNED))
         else:
             check_aws_environment_credentials(verbose=True)
@@ -280,3 +285,27 @@ class S3Util:
 
         logger.info(f"Bucket '{s3_bucket}' public status: {is_public}")
         return is_public
+
+
+def aws_profile_exists(profile_name: str) -> bool:
+    """
+    Check if the specified AWS profile exists in the local AWS configuration.
+
+    Parameters:
+    -----------
+    profile_name : str
+        The name of the AWS profile to check.
+
+    Returns:
+    --------
+    bool
+        True if the AWS profile exists, False otherwise.
+    """
+    aws_profile_dir = os.path.expanduser("~/.aws")
+    config_file = os.path.join(aws_profile_dir, "config")
+    if not os.path.isfile(config_file):
+        return False
+    with open(config_file, "r") as f:
+        return profile_name == "default" or any(
+            f"[profile {profile_name}]" in line for line in f
+        )

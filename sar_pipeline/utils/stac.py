@@ -7,6 +7,7 @@ from pystac.stac_io import DefaultStacIO
 from typing import Union, Any
 from urllib.parse import urlparse
 import boto3
+import fsspec
 import tqdm
 import tempfile
 import stac_geoparquet.arrow
@@ -108,7 +109,7 @@ class S3StacIO(DefaultStacIO):
 def read_stac_items_from_s3(
     bucket: str,
     prefix: str = "",
-    item_suffixes: list[str] = ["stac-item.json"],
+    item_suffixes: list[str] = ["_stac-item.json"],
     aws_profile: str | None = None,
     num_to_read: int | None = None,
 ):
@@ -121,7 +122,7 @@ def read_stac_items_from_s3(
     prefix: str, Optional
         The prefix within the S3 bucket to search for STAC item JSON files.
     item_suffixes: list[str], Optional
-        A list of suffixes to filter the files by (e.g., ["stac-item.json"]).
+        A list of suffixes to filter the files by (e.g., ["_stac-item.json"]).
     aws_profile: str | None, Optional
         AWS profile name to use for authentication. If None, uses default credentials.
     num_to_read: int | None, Optional
@@ -139,15 +140,14 @@ def read_stac_items_from_s3(
     if aws_profile is not None:
         boto3.setup_default_session(profile_name=aws_profile)
 
-    # Find all STAC item JSON files in the specified S3 bucket and prefix
-    item_filepaths_dict = find_s3_filepaths_from_suffixes(
-        bucket, prefix, suffixes=item_suffixes
-    )
+    fs = fsspec.filesystem("s3", profile=aws_profile if aws_profile else None)
 
-    # Flatten the list of filepaths from the dictionary
-    item_filepaths = [
-        filepath for filepaths in item_filepaths_dict.values() for filepath in filepaths
-    ]
+    item_filepaths = []
+    for suffix in item_suffixes:
+        filepaths = fs.glob(f"s3://{bucket}/{prefix}/**/*{suffix}")
+        item_filepaths.extend(
+            ["s3://" + fp for fp in filepaths if not fp.startswith("s3://")]
+        )
 
     if num_to_read is not None:
         item_filepaths = item_filepaths[:num_to_read]
@@ -157,7 +157,7 @@ def read_stac_items_from_s3(
     items = []
     for filepath in loop:
         try:
-            item = Item.from_file(f"s3://{bucket}/{filepath}")
+            item = Item.from_file(filepath)
             items.append(item)
         except Exception as e:
             print(f"Error reading STAC item from {filepath}: {e}")

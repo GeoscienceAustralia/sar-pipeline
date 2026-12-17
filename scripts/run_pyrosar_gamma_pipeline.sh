@@ -9,6 +9,7 @@ scene_data_source="AUS_COP_HUB ASF CDSE"
 orbit_data_source="AUS_COP_HUB ASF CDSE"
 geocode_spacing=40
 geocode_scaling="both"
+extra_products="inc_geo,dem_seg_geo,ls_map_geo,pix_area_gamma0_geo,pix_ratio_geo,gs_ratio_geo"
 etad=""
 target_crs="3031"
 backscatter_convention="gamma0"
@@ -21,6 +22,7 @@ validate_stac=true
 skip_upload_processed_scene_tracking_file=false
 product_version="1-0-0"
 processed_scene_tracking_file_s3_folder="projects/s1_nrb/monitoring"
+aws_profile_name=""
 
 # Parse named arguments
 while [[ "$#" -gt 0 ]]; do
@@ -33,6 +35,7 @@ while [[ "$#" -gt 0 ]]; do
         --orbit-data-source) orbit_data_source="$2"; shift 2 ;;
         --geocode-spacing) geocode_spacing="$2"; shift 2 ;;
         --geocode-scaling) geocode_scaling="$2"; shift 2 ;;
+        --extra-products) extra_products="$2"; shift 2 ;;
         --etad) etad="$2"; shift 2 ;;
         --target-crs) target_crs="$2"; shift 2 ;;
         --backscatter-convention) backscatter_convention="$2"; shift 2 ;;
@@ -45,6 +48,7 @@ while [[ "$#" -gt 0 ]]; do
         --skip-upload-processed-scene-tracking-file) skip_upload_processed_scene_tracking_file="$2"; shift 2 ;;
         --processed-scene-tracking-file-s3-folder) processed_scene_tracking_file_s3_folder="$2"; shift 2 ;;
         --product-version) product_version="$2"; shift 2 ;;
+        --aws-profile-name) aws_profile_name="$2"; shift 2 ;;
         *) echo "Unknown parameter: $1"; exit 1 ;;
     esac
 done
@@ -76,7 +80,9 @@ echo backscatter_convention : "$backscatter_convention"
 echo collection_number : "$collection_number"
 echo s3_bucket : "$s3_bucket"
 echo s3_project_folder : "$s3_project_folder"
+echo aws_profile_name : "$aws_profile_name"
 echo skip_upload_to_s3 : "$skip_upload_to_s3"
+echo extra_products : "$extra_products"
 echo make_existing_products : "$make_existing_products"
 echo validate_stac : "$validate_stac"
 echo skip_upload_processed_scene_tracking_file : "$skip_upload_processed_scene_tracking_file"
@@ -94,8 +100,10 @@ pixi run pyrosar-gamma-rtc-run-workflow --scene "$scene" \
     --orbit-data-source "$orbit_data_source" \
     --geocode-spacing "$geocode_spacing" \
     --geocode-scaling "$geocode_scaling" \
+    --extra-products "$extra_products" \
     --target-crs "$target_crs" \
-    ${etad:+--etad "$etad"}
+    ${etad:+--etad "$etad"} \
+    ${aws_profile_name:+--aws-profile-name "$aws_profile_name"}
 
 
 # Create results folder and copy processed scene data to it. 
@@ -116,6 +124,9 @@ pixi run pyrosar-gamma-make-metadata-and-upload-product --scene "$scene" \
     --product-version "$product_version" \
     --orbit-source-folder "$orbit_source_folder" \
     --processed-scene-tracking-file-s3-folder "$processed_scene_tracking_file_s3_folder" \
+    --geocode-scaling "$geocode_scaling" \
+    --extra-products "$extra_products" \
+    ${aws_profile_name:+--aws-profile-name "$aws_profile_name"} \
     $([[ "$skip_upload_to_s3" = true ]] && printf -- '--skip-upload-to-s3') \
     $([[ "$make_existing_products" = true ]] && printf -- '--make-existing-products') \
     $([[ "$validate_stac" = true ]] && printf -- '--validate-stac') \
